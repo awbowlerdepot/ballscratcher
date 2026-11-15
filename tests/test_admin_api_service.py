@@ -8755,3 +8755,81 @@ def test_set_status_override_rejects_bad_status_and_unknown_product():
         service.set_status_override(_RecordingConn(_RecordingCursor()), "p1", "archived")
     with pytest.raises(LookupError):
         service.set_status_override(_RecordingConn(_RecordingCursor(row=None)), "p1", "retired")
+
+
+# --- Runbook 6gq: brand-art previews ---------------------------------------
+
+class _ArtCur:
+    def __init__(self, conn): self.conn = conn
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def execute(self, q, params=()): self.conn.queries.append((q, params))
+    def fetchone(self): return self.conn.row
+
+
+class _ArtConn:
+    def __init__(self, row):
+        self.row, self.queries, self.commits, self.rollbacks = row, [], 0, 0
+    def cursor(self): return _ArtCur(self)
+    def commit(self): self.commits += 1
+    def rollback(self): self.rollbacks += 1
+
+
+class _ArtS3:
+    def __init__(self, fail=False): self.fail, self.copies, self.deletes = fail, [], []
+    def copy_object(self, **kw):
+        if self.fail:
+            raise RuntimeError("AccessDenied")
+        self.copies.append((kw["CopySource"]["Key"], kw["Key"], kw["CacheControl"]))
+    def delete_object(self, **kw): self.deletes.append(kw["Key"])
+
+
+_PREVIEW_ROW = ("hero", "brand-art/hammer/preview/hero-1-20261115130509.webp",
+                "brand-art/hammer/preview/hero-1-16x9-20261115130509.webp", {"slug": "hammer"}, "Hammer")
+
+
+def test_approving_a_brand_art_preview_publishes_both_sizes_and_clears_the_cdn(monkeypatch):
+    monkeypatch.setenv("IMAGE_BUCKET", "img-bucket")
+    monkeypatch.setenv("IMAGE_CDN_DISTRIBUTION_ID", "E123")
+    monkeypatch.setattr(service, "get_brand_store", lambda conn, tid: {"task_id": tid})
+    invalidations = []
+
+    class CF:
+        def create_invalidation(self, **kw): invalidations.append(kw["InvalidationBatch"]["Paths"]["Items"])
+
+    conn, s3 = _ArtConn(_PREVIEW_ROW), _ArtS3()
+    assert service.approve_brand_art_preview(conn, "t1", "hero-1", s3=s3, cloudfront=CF()) == {"task_id": "t1"}
+    assert s3.copies == [(_PREVIEW_ROW[1], "brand-art/hammer/hero-1.webp", "public, max-age=3600"),
+                         (_PREVIEW_ROW[2], "brand-art/hammer/hero-1-16x9.webp", "public, max-age=3600")]
+    update_sql, update_params = conn.queries[1]
+    assert "input_hash = preview_input_hash" in update_sql and "preview_image_key = null" in update_sql
+    assert update_params[:2] == ("brand-art/hammer/hero-1.webp", "brand-art/hammer/hero-1-16x9.webp")
+    assert conn.commits == 1 and invalidations == [["/brand-art/hammer/*"]]
+    assert s3.deletes == [_PREVIEW_ROW[1], _PREVIEW_ROW[2]]
+
+
+def test_a_failed_copy_leaves_the_preview_waiting(monkeypatch):
+    monkeypatch.setenv("IMAGE_BUCKET", "img-bucket")
+    conn, s3 = _ArtConn(_PREVIEW_ROW), _ArtS3(fail=True)
+    with pytest.raises(RuntimeError):
+        service.approve_brand_art_preview(conn, "t1", "hero-1", s3=s3)
+    assert conn.rollbacks == 1 and conn.commits == 0 and s3.deletes == []
+
+
+def test_approve_or_reject_without_a_preview_is_a_conflict(monkeypatch):
+    monkeypatch.setenv("IMAGE_BUCKET", "img-bucket")
+    with pytest.raises(ValueError):
+        service.approve_brand_art_preview(_ArtConn(("hero", None, None, {}, "Hammer")), "t1", "hero-1", s3=_ArtS3())
+    with pytest.raises(LookupError):
+        service.reject_brand_art_preview(_ArtConn(None), "t1", "hero-9", s3=_ArtS3())
+
+
+def test_rejecting_a_preview_keeps_its_input_hash_so_it_isnt_redrawn(monkeypatch):
+    monkeypatch.setenv("IMAGE_BUCKET", "img-bucket")
+    monkeypatch.setattr(service, "get_brand_store", lambda conn, tid: {"task_id": tid})
+    conn, s3 = _ArtConn(_PREVIEW_ROW), _ArtS3()
+    service.reject_brand_art_preview(conn, "t1", "hero-1", s3=s3)
+    update_sql = conn.queries[1][0]
+    assert "preview_image_key = null" in update_sql and "preview_input_hash" not in update_sql
+    assert "image_key = " not in update_sql.replace("preview_image_key", "")
+    assert s3.copies == [] and s3.deletes == [_PREVIEW_ROW[1], _PREVIEW_ROW[2]]

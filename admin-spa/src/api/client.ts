@@ -921,6 +921,15 @@ export function rerunBrandStore(taskId: string, slots?: string[]): Promise<{ que
   return apiPost(`/brand-stores/${taskId}/rerun`, slots ? { slots } : {});
 }
 
+// Runbook 6gq: a redraw is a preview until it's approved.
+export function approveBrandArtPreview(taskId: string, slotKey: string): Promise<BrandStoreDetail> {
+  return apiPost<BrandStoreDetail>(`/brand-stores/${taskId}/slots/${slotKey}/approve`, {});
+}
+
+export function rejectBrandArtPreview(taskId: string, slotKey: string): Promise<BrandStoreDetail> {
+  return apiPost<BrandStoreDetail>(`/brand-stores/${taskId}/slots/${slotKey}/reject`, {});
+}
+
 export function addBallToBrandLine(lineId: string, productId: string): Promise<{ ok: boolean }> {
   return apiPost(`/brand-lines/${lineId}/balls`, { product_id: productId });
 }

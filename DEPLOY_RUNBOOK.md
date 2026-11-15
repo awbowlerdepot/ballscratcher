@@ -24302,6 +24302,136 @@ aws lambda invoke --region us-west-1 --function-name bowling-scraper-commercebui
 - Optimum Idol Pearl's invoke returns a `product_id`.
 - The log shows the "couldn't be loaded or parsed" warning, not an error.
 
+### 6gq. Brand art: every redraw is a preview Al approves; weekly redraw off; ball colors kept (2026-11-15, 064 applied, code not deployed)
+
+The Hammer brand-store session asked for Hammer hero-1 (Blacklist) to be
+redrawn because the ball was recolored: the BLACKLIST and HAMMER engraving
+had become copper outlines, and the 16:9's purple pearl was much brighter
+than the photo. Al's rule: the ball keeps the photo's colors; the palette
+goes only on the background, rim light and glow.
+
+An audit of every live hero against the product photos found:
+- **Hammer hero-1, both sizes:** recolored, as above.
+- **Brunswick hero-2 (lineup):** Fury's logo went from white to red.
+- **Brunswick hero-1 16:9:** light on the Rhino's cover.
+- **Hammer hero-2, Roto Grip hero-2:** minor cover shifts.
+- **Everything else:** right.
+
+Two causes:
+- **Prompt.** `HERO_BACKDROP_THEME` asked for "{accent} rim light" and an
+  "{accent} glow" without saying where they stop, so Gemini let the brand
+  color spill onto the logo and cover.
+- **Check.** `check_logo_matches` mentions color in one clause among shape
+  and layout questions. A copper outline is still the same words in the
+  same layout, so it passed.
+
+The draws also went live with nobody looking. The weekly sweep (058's
+default triggers) redrew every brand's heroes on 2026-11-10 and published
+them straight to the stable URLs, replacing Motiv art Al had approved on
+11-04. A manual "Rerun now" publishes immediately too.
+
+Al: "yes do all four for the brand art".
+
+**1. Weekly redraw off (migration 064, applied 2026-11-15).** 064 removes
+`weekly_sweep` from all six tasks' `triggers`, and from the column default
+so a new brand's task doesn't start with it. Dispatch drops any due slot
+whose rule isn't listed, so this took effect at once, before the deploy.
+The rule still exists if a task lists it again.
+
+**2. Every redraw is a preview.**
+- **Migration 064** adds `brand_art_slots.preview_*` columns: image keys,
+  featured, alt, method, input_hash, trigger, generated_at.
+- **Where runs write.** `brand_art.run_task` (dispatch and "Rerun now"
+  alike) writes to `brand-art/<slug>/preview/<slot>-<stamp>.webp` (plus
+  `-16x9-<stamp>`) and the preview columns (`save_preview`). It no longer
+  touches the live keys or the live columns the partner API reads, and no
+  longer clears the CDN (a new name each draw).
+- **Approve (admin).** `POST /brand-stores/{task}/slots/{slot}/approve`
+  does the following:
+  - copies both sizes to the live keys (`brand-art/<slug>/<slot>.webp`,
+    the same keys as before);
+  - moves featured, alt, method and input_hash into the live columns;
+  - clears the image CDN for the brand;
+  - deletes the preview objects.
+
+  The S3 copy happens before the commit, so a failed copy leaves the
+  preview waiting.
+- **Reject (admin).** `POST .../reject` drops the preview and keeps its
+  `preview_input_hash`, so the daily dispatch treats those inputs as
+  drawn and doesn't redraw them the next morning. A later change, or
+  "Rerun now", draws a new preview.
+- **No daily redraws while waiting.** `_trigger_for` returns "none" while
+  a waiting preview was drawn from the current inputs, so a preview isn't
+  redrawn every day until it's approved.
+- **Admin SPA.** The brand-store page shows each waiting preview above
+  the live image, with Approve and Reject. The list has a "To review"
+  column.
+- **template.yaml.** AdminApiFunction gets these permissions and setting:
+  - `s3:GetObject`/`s3:DeleteObject` on `brand-art/*/preview/*`;
+  - `s3:PutObject` on `brand-art/*`;
+  - `cloudfront:CreateInvalidation` on the image CDN;
+  - the `IMAGE_CDN_DISTRIBUTION_ID` setting.
+
+**3. Prompt fix and color check.**
+- **Theme.** `HERO_BACKDROP_THEME`'s rim light now "touches only the
+  ball's outer silhouette edge", and the glow is "on the backdrop".
+- **Every ball draw** appends `HERO_BALL_COLORS`. It says the brand colors
+  are for the backdrop, rim light and glow only, and the ball keeps the
+  photo's cover colors, pearl, and every logo's color: "do not tint,
+  recolor, outline or fill any lettering or logo with the brand colors".
+- **The shop scene** (`SCENE_PROMPT`) says its accent lighting must not
+  tint the balls or their logos.
+- **New check.** `app.check_ball_colors` (Sonnet 4.6, same as the logo
+  check) asks only about color. It ignores light on the ball's outermost
+  edge and names the failures seen (a white logo turned copper or red,
+  solid lettering turned outline, a brighter or more saturated cover).
+  It runs after the logo check on every ball hero attempt and on the two
+  sharp balls of a shop scene. A failed attempt is redrawn (3 attempts,
+  as before). An unavailable checker counts as a pass, as the other
+  checks do.
+
+**4. Redraws to previews:** Hammer hero-1 (both sizes) and Brunswick
+hero-2. The redraw runs after the deploy, and nothing goes live until Al
+approves it.
+
+**Tests.**
+- `tests/test_brand_art.py`: 51 pass, including these new ones:
+  - a run writes only a preview and clears no cache;
+  - a waiting or rejected preview isn't redrawn;
+  - the prompts carry the color rule.
+- `tests/test_product_article_generator.py`: 187 pass (color check
+  verdict, prompt, and an unavailable checker).
+- `tests/test_admin_api_service.py`: 472 pass (approve copies both sizes
+  and clears the CDN; a failed copy rolls back; no preview gives 409/404;
+  reject keeps the hash).
+- `admin-spa`: `npm run build` is clean.
+
+**Deploy.** This also ships 6gp.
+
+```bash
+sam build && sam deploy
+git push   # admin-spa deploys through GitHub Actions
+```
+
+Then draw the previews. One invoke runs Hammer, then Brunswick (6gc
+queue, one brand at a time):
+
+```bash
+aws lambda invoke --region us-west-1 --function-name bowling-scraper-product-article-generator --invocation-type Event --cli-binary-format raw-in-base64-out --payload '{"brand_art":"run","task_id":"91918826-daf5-4255-9422-a2e224d30fb9","slots":["hero-1"],"trigger":"manual","queue":[{"task_id":"026e2d79-b108-49cc-b70e-2d01f607186f","slots":["hero-2"],"trigger":"manual"}]}' /dev/stdout
+```
+
+**Verify.**
+- `aws logs tail /aws/lambda/bowling-scraper-product-article-generator --since 30m | grep "brand-art"`
+  shows `colors ok=` lines.
+- admin.bowleriq.com → Brand stores shows "To review" 1 for Hammer and 1
+  for Brunswick, with the preview above the live image.
+- `https://img.bowleriq.io/brand-art/hammer/hero-1.webp` is unchanged
+  until Approve.
+
+**Still publishes nothing on its own.** A new release or a photo change
+now makes a preview, not a live image. Check the "To review" column after
+the daily 12:30 UTC dispatch.
+
 ## 7. Ongoing operations
 
 - **Check the DLQs periodically** (`bowling-scraper-product-scrape-dlq`,

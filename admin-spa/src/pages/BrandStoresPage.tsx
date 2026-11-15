@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   addBallToBrandLine,
+  approveBrandArtPreview,
   getBrandStore,
   listBrandStores,
+  rejectBrandArtPreview,
   removeBallFromBrandLine,
   rerunBrandStore,
   updateBrandStore,
@@ -24,6 +26,11 @@ import { useToast } from "../components/Toast";
 // and creating its task" -- scripts/load_brand_lineups.py does both; this
 // page is for looking at the result, filing a ball by hand, editing the
 // palette/heroes, and "Rerun now".
+//
+// Runbook 6gq. Al: "yes do all four for the brand art" -- every redraw is a
+// preview shown beside the live image, and only Approve publishes it to the
+// stable URL the partner loads. The weekly sweep, which had republished
+// every brand's heroes with nobody looking, is off (migration 064).
 
 const fmt = (d: string | null) => (d ? new Date(d).toLocaleString() : "--");
 
@@ -77,6 +84,11 @@ function BrandStoreList() {
     },
     { key: "images", header: "Images", render: (r) => `${r.images}${r.failed_slots ? ` (${r.failed_slots} failed)` : ""}` },
     {
+      key: "previews",
+      header: "To review",
+      render: (r) => (r.previews ? <Badge tone="pending">{r.previews}</Badge> : <span className="text-xs text-ink-400">none</span>),
+    },
+    {
       key: "unplaced",
       header: "Unplaced balls",
       render: (r) => (r.unplaced ? <Badge tone="pending">{r.unplaced}</Badge> : <span className="text-xs text-ink-400">none</span>),
@@ -89,7 +101,7 @@ function BrandStoreList() {
         <h1 className="text-xl font-semibold text-ink-900">Brand stores</h1>
         <p className="text-sm text-ink-500">
           Each brand's lineups and the brand-store art BowlerIQ draws for a partner. A run happens daily when something
-          changed, weekly in full, and on "Rerun now".
+          changed and on "Rerun now". Every redraw is a preview; nothing goes live until you approve it.
         </p>
       </div>
       <DataTable columns={columns} rows={rows} loading={loading} getRowId={(r) => r.task_id} emptyMessage="No brand stores yet." />
@@ -97,9 +109,49 @@ function BrandStoreList() {
   );
 }
 
-function SlotCard({ slot }: { slot: BrandArtSlot }) {
+type SlotAction = (fn: () => Promise<unknown>, ok: string) => void;
+
+function SlotCard({ slot, taskId, act, busy }: { slot: BrandArtSlot; taskId: string; act: SlotAction; busy: boolean }) {
+  const p = slot.preview;
   return (
     <div className="space-y-1">
+      {p ? (
+        <div className="space-y-1 rounded border-2 border-warn p-1">
+          <p className="text-xs font-medium text-ink-700">
+            New draw waiting for review{p.trigger ? ` (${p.trigger.replace(/_/g, " ")})` : ""}
+          </p>
+          <a href={p.url} target="_blank" rel="noreferrer">
+            <img src={`${p.url}?w=480&fmt=webp`} alt="" className="w-full rounded border border-ink-200" />
+          </a>
+          <div className="flex flex-wrap items-center gap-1 text-xs">
+            {p.method ? <Badge tone="muted">{p.method}</Badge> : null}
+            {p.url_16x9 ? (
+              <a href={p.url_16x9} target="_blank" rel="noreferrer" className="text-primary">
+                16:9
+              </a>
+            ) : null}
+            <span className="text-ink-600">{p.featured.map((f) => f.name).join(" + ")}</span>
+          </div>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busy}
+              onClick={() => act(() => approveBrandArtPreview(taskId, slot.slot_key), `${slot.slot_key} is live.`)}
+            >
+              Approve
+            </Button>
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() => act(() => rejectBrandArtPreview(taskId, slot.slot_key), `${slot.slot_key} preview dropped.`)}
+            >
+              Reject
+            </Button>
+          </div>
+          <p className="text-xs text-ink-400">drawn {fmt(p.generated_at)}. Live now:</p>
+        </div>
+      ) : null}
       {slot.url ? (
         <a href={slot.url} target="_blank" rel="noreferrer">
           <img src={`${slot.url}?w=480&fmt=webp`} alt={slot.alt ?? ""} className="w-full rounded border border-ink-200" />
@@ -206,7 +258,11 @@ function BrandStoreDetailView({ taskId }: { taskId: string }) {
 
       <Card title="Heroes">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          {heroes.length ? heroes.map((s) => <SlotCard key={s.slot_key} slot={s} />) : <p className="text-sm text-ink-500">None drawn yet.</p>}
+          {heroes.length ? (
+            heroes.map((s) => <SlotCard key={s.slot_key} slot={s} taskId={taskId} act={act} busy={busy} />)
+          ) : (
+            <p className="text-sm text-ink-500">None drawn yet.</p>
+          )}
         </div>
       </Card>
 
@@ -215,7 +271,7 @@ function BrandStoreDetailView({ taskId }: { taskId: string }) {
         <Card title="Line images">
           <div className="grid grid-cols-2 gap-4 md:grid-cols-5">
             {lines.map((s) => (
-              <SlotCard key={s.slot_key} slot={s} />
+              <SlotCard key={s.slot_key} slot={s} taskId={taskId} act={act} busy={busy} />
             ))}
           </div>
         </Card>

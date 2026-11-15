@@ -664,9 +664,11 @@ def test_dark_backgrounds_keep_the_glow_backdrop():
     assert "deep #191c1b" in prompts[0]
 
 
-def test_a_run_that_draws_something_clears_the_brands_cdn_cache():
-    # Runbook 6ge: admin's ?w=480 thumbnails showed the art from before a redraw.
-    cleared = []
+def test_a_run_writes_only_a_preview_and_clears_no_cache():
+    # Runbook 6gq (Al: "yes do all four for the brand art"): a redraw goes
+    # to a new preview key and the slot's preview columns; the live keys,
+    # and the CDN copies of them that 6ge used to clear, are untouched.
+    cleared, puts, previews = [], [], []
     class Cur:
         def __init__(self): self.q = None
         def __enter__(self): return self
@@ -684,14 +686,21 @@ def test_a_run_that_draws_something_clears_the_brands_cdn_cache():
     brand_art.load_task = lambda conn, tid: task
     brand_art.gather = lambda conn, t, deps, assign, stored=None: ([slot], None)
     brand_art.render_slot = lambda s, p, d: ([((1600, 1200), Image.new("RGB", (1600, 1200)))], "composite")
-    brand_art.save_slot = lambda *a, **k: None
+    brand_art.save_slot = lambda *a, **k: (_ for _ in ()).throw(AssertionError("live columns written"))
     brand_art.load_slots = lambda conn, tid: {}
+    orig_preview = brand_art.save_preview
+    brand_art.save_preview = lambda conn, tid, s, keys, method, trigger: previews.append((keys, method, trigger))
     try:
-        brand_art.run_task(Conn(), "t1", {"put_object": lambda *a: None, "invalidate": cleared.append})
+        out = brand_art.run_task(Conn(), "t1", {"put_object": lambda *a: puts.append(a[0]), "invalidate": cleared.append,
+                                                "now": datetime.datetime(2026, 11, 15, 13, 5, 9)})
     finally:
         (brand_art.load_task, brand_art.gather, brand_art.render_slot, brand_art.save_slot,
          brand_art.load_slots) = orig
-    assert cleared == ["/brand-art/storm/*"]
+        brand_art.save_preview = orig_preview
+    assert puts == ["brand-art/storm/preview/hero-1-20261115130509.webp"]
+    assert previews == [(("brand-art/storm/preview/hero-1-20261115130509.webp",
+                          "brand-art/storm/preview/hero-1-16x9-20261115130509.webp"), "composite", "manual")]
+    assert cleared == [] and out["slots"]["hero-1"]["preview"]
 
 
 def test_a_composite_never_replaces_a_gemini_hero():
@@ -714,6 +723,8 @@ def test_a_composite_never_replaces_a_gemini_hero():
     brand_art.gather = lambda conn, t, deps, assign, stored=None: ([slot], None)
     brand_art.render_slot = lambda s, p, d: ([((1600, 1200), Image.new("RGB", (1600, 1200)))], "composite")
     brand_art.save_slot = lambda conn, tid, s, keys, method, error=None: saves.append((method, error))
+    orig_preview = brand_art.save_preview
+    brand_art.save_preview = lambda conn, tid, s, keys, method, trigger: saves.append((method, None))
     try:
         brand_art.load_slots = lambda conn, tid: {"hero-2": {"method": "gemini", "input_hash": "new", "featured": []}}
         out = brand_art.run_task(Conn(), "t1", {"put_object": lambda *a: puts.append(a)})
@@ -735,6 +746,35 @@ def test_a_composite_never_replaces_a_gemini_hero():
     finally:
         (brand_art.load_task, brand_art.gather, brand_art.render_slot, brand_art.save_slot,
          brand_art.load_slots) = orig
+        brand_art.save_preview = orig_preview
+
+
+def test_a_waiting_preview_of_the_same_inputs_isnt_redrawn():
+    # Runbook 6gq: until Al approves (or rejects) a preview, the daily
+    # dispatch mustn't draw the same slot again each morning.
+    slots = {s["slot_key"]: s for s in _plan()}
+    task = _task()
+    task["last_full_run_at"] = datetime.datetime(2026, 11, 1, tzinfo=datetime.timezone.utc)
+    now = datetime.datetime(2026, 11, 2, tzinfo=datetime.timezone.utc)
+    stored = {k: _stored(s) for k, s in slots.items()}
+    stored["hero-1"] = _stored(slots["hero-1"], input_hash="old", preview_input_hash=slots["hero-1"]["input_hash"])
+    stored["hero-2"] = {"input_hash": None, "featured": [], "preview_input_hash": slots["hero-2"]["input_hash"]}
+    stored["hero-3"] = _stored(slots["hero-3"], input_hash="old", preview_input_hash="older")  # changed again
+    due = brand_art.due_slots(task, list(slots.values()), stored, now)
+    assert due == {"hero-3": "photo_changed"}
+
+
+def test_ball_heroes_say_the_ball_keeps_its_photo_colors():
+    # Runbook 6gq: Blacklist's engraving came back as copper outlines.
+    seen = []
+    def gen(pid, raw, theme, no_text, aspect):
+        seen.append((theme, no_text))
+        return _png((2048, 1536) if aspect == "4:3" else (2048, 1152), (25, 28, 27))
+    brand_art.render_slot(_plan_default()["hero-1"], PALETTE, {"fetch_bytes": lambda u: _png_cutout(), "gemini": gen})
+    theme, no_text = seen[0]
+    assert "only the ball's outer silhouette edge" in theme
+    assert no_text.endswith(brand_art.HERO_BALL_COLORS) and "do not tint, recolor, outline" in no_text
+    assert "must not tint the balls" in brand_art.SCENE_PROMPT
 
 
 def test_flatten_backdrop_sets_band_color_and_keeps_ball_and_shadow():

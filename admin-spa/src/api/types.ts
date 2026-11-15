@@ -1399,6 +1399,8 @@ export interface BrandStoreSummary {
   images: number;
   failed_slots: number;
   unplaced: number;
+  /** Runbook 6gq: redraws waiting for approval. */
+  previews: number;
 }
 
 export interface BrandArtFeatured {
@@ -1421,6 +1423,17 @@ export interface BrandArtSlot {
   method: "gemini" | "composite" | null;
   generated_at: string | null;
   error: string | null;
+  /** Runbook 6gq: a redraw that isn't live until it's approved. */
+  preview: BrandArtPreview | null;
+}
+
+export interface BrandArtPreview {
+  url: string;
+  url_16x9: string | null;
+  featured: BrandArtFeatured[];
+  method: "gemini" | "composite" | null;
+  trigger: string | null;
+  generated_at: string | null;
 }
 
 export interface BrandLineBall {
@@ -1467,7 +1480,7 @@ export interface BrandStoreUnplaced {
   created_at: string;
 }
 
-export interface BrandStoreDetail extends Omit<BrandStoreSummary, "images" | "failed_slots" | "unplaced" | "last_run_status"> {
+export interface BrandStoreDetail extends Omit<BrandStoreSummary, "images" | "failed_slots" | "unplaced" | "last_run_status" | "previews"> {
   params: Record<string, unknown>;
   triggers: string[];
   last_result: Record<string, unknown> | null;

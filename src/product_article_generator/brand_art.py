@@ -21,6 +21,15 @@ Two event shapes on product_article_generator (handler routes them here):
       -- draw those slots (all when absent). Admin's "Rerun now" sends
       this with trigger 'manual'.
 
+PREVIEWS FIRST (runbook 6gq). A run no longer writes the stable URLs. Every
+draw goes to brand-art/<slug>/preview/ and the slot's preview_* columns,
+and only Al's Approve in admin copies it to the live key the partner loads.
+The weekly sweep (below, "or all of them once a week") had republished every
+brand's heroes on 2026-11-10 with nobody looking -- recoloring Hammer
+Blacklist's logo and replacing Motiv art Al had approved -- so 064 also took
+'weekly_sweep' out of every task's triggers. The rule still exists for a
+task that lists it again.
+
 TRIGGER RULES AS INPUT FINGERPRINTS. The request lists the rules: a ball
 released or added to/removed from a line, a ball's photo changing, the
 line or palette parameters changing, a featured product selling out or
@@ -185,9 +194,11 @@ def list_lines(conn, brand_id: str) -> list:
 def load_slots(conn, task_id: str) -> dict:
     with conn.cursor() as cur:
         cur.execute("""
-            select slot_key, input_hash, featured, generated_at, method from brand_art_slots where task_id = %s
+            select slot_key, input_hash, featured, generated_at, method, preview_input_hash
+            from brand_art_slots where task_id = %s
         """, (task_id,))
-        return {r[0]: {"input_hash": r[1], "featured": r[2] or [], "generated_at": r[3], "method": r[4]}
+        return {r[0]: {"input_hash": r[1], "featured": r[2] or [], "generated_at": r[3], "method": r[4],
+                       "preview_input_hash": r[5]}
                 for r in cur.fetchall()}
 
 
@@ -679,6 +690,11 @@ def plan_slots(task: dict, balls: list, lines: list, companions: list, stocked: 
 
 def _trigger_for(slot: dict, stored: dict | None, task: dict, weekly: bool) -> str:
     """Which of the request's trigger rules this slot's change is."""
+    # Runbook 6gq: a preview drawn from these very inputs is waiting for
+    # Al's approval, so there's nothing new to draw -- without this, a
+    # slot whose preview isn't approved yet would be redrawn every day.
+    if stored and stored.get("preview_input_hash") and stored["preview_input_hash"] == slot["input_hash"]:
+        return "none"
     if stored is None or not stored.get("input_hash"):
         return "ball_released" if slot["kind"] == "hero" else "line_changed"
     old = {(f.get("product_id"), f.get("bigcommerce_product_id")) for f in stored.get("featured") or []}
@@ -720,9 +736,26 @@ def first_photo(item: dict, fetch_bytes) -> tuple:
 
 
 HERO_BACKDROP_THEME = (
-    "a clean, premium studio backdrop in the brand's deep {background} with soft {accent} rim light and a gentle "
-    "{accent} glow behind the ball; the ball sits in the right half of the frame and the left third is calm, empty "
-    "backdrop (a headline is laid over it later in HTML)"
+    "a clean, premium studio backdrop in the brand's deep {background} with a soft {accent} rim light that touches "
+    "only the ball's outer silhouette edge, and a gentle {accent} glow on the backdrop behind the ball; the ball "
+    "sits in the right half of the frame and the left third is calm, empty backdrop (a headline is laid over it "
+    "later in HTML)"
+)
+# Runbook 6gq. The Hammer brand-store session: the live Blacklist hero's
+# BLACKLIST and HAMMER engraving had become copper outlines, and the 16:9's
+# purple pearl was much brighter than the photo. Al's rule: the ball keeps
+# the photo's colors; the palette goes only on the background, rim light
+# and glow. The theme above asked for "{accent} rim light" and "{accent}
+# glow" with nothing saying where they stop, and Gemini let the brand color
+# spill onto the logo and cover. So every ball draw now says so outright
+# (HERO_BALL_COLORS, after HERO_NO_TEXT), the shop scene says the same of
+# its accent lighting, and app.check_ball_colors rejects a draw whose
+# logo or cover colors don't match the photo.
+HERO_BALL_COLORS = (
+    " The brand colors in this prompt are for the backdrop, the rim light and the glow ONLY. The ball itself keeps "
+    "exactly the colors of the reference photo: the same cover colors and the same pearl or solid look, no brighter, "
+    "more saturated or shifted in hue, and every printed or engraved logo, word and graphic in exactly the color it "
+    "has in the photo -- do not tint, recolor, outline or fill any lettering or logo with the brand colors."
 )
 # Runbook 6gd. Al, via the Radical brand-store session, on Radical's
 # hero-1 (palette #fff200 / #000000): "a dark black glow around the Intel
@@ -805,7 +838,9 @@ SCENE_PROMPT = (
     "it appears in its own "
     "reference photo: same colors, swirl pattern and pearl/solid surface, and the same printed logo and graphics at "
     "the same size relative to the ball -- do not redraw, enlarge, simplify or swap logos between balls, and do not "
-    "add any ball that isn't in the references. All balls are the same real size. "
+    "add any ball that isn't in the references. All balls are the same real size. The {accent} accent lighting "
+    "belongs to the shop behind: it must not tint the balls on the counter or change the color of any logo or "
+    "lettering on them, which keep exactly the colors of their reference photos. "
     "There must be no text, words, letters, numbers, signs, posters, logos or brand marks anywhere in the image other "
     "than what is printed on the balls themselves. No people, hands, bowling pins, shoes or price tags."
 )
@@ -886,7 +921,7 @@ def render_ball_product_hero(item: dict, size: tuple, palette: dict, deps: dict)
                  else HERO_BACKDROP_THEME.format(**palette))
         for attempt in range(GEMINI_HERO_ATTEMPTS):
             try:
-                png = gen(item["product_id"], raw, theme, HERO_NO_TEXT, aspect)
+                png = gen(item["product_id"], raw, theme, HERO_NO_TEXT + HERO_BALL_COLORS, aspect)
             except Exception:
                 logger.exception("brand-art hero attempt %d failed for %s", attempt + 1, item["name"])
                 _backoff(deps, attempt)
@@ -960,7 +995,42 @@ def render_slot(slot: dict, palette: dict, deps: dict) -> tuple:
 
 
 def slot_keys_for(slug: str, slot_key: str) -> tuple:
+    """The live keys: the stable URLs partners load. Only admin's approve
+    (admin_api service.approve_brand_art_preview) writes these now."""
     return f"{ART_PREFIX}/{slug}/{slot_key}.webp", f"{ART_PREFIX}/{slug}/{slot_key}-16x9.webp"
+
+
+def preview_keys_for(slug: str, slot_key: str, stamp: str) -> tuple:
+    """Runbook 6gq: where a redraw goes until Al approves it. A new name
+    for every draw, so the image CDN never serves an older preview and
+    nothing needs clearing; a preview replaced before it's approved is
+    simply left behind."""
+    base = f"{ART_PREFIX}/{slug}/preview/{slot_key}"
+    return f"{base}-{stamp}.webp", f"{base}-16x9-{stamp}.webp"
+
+
+def save_preview(conn, task_id: str, slot: dict, keys: tuple, method: str, trigger: str) -> None:
+    """Runbook 6gq: record a drawn image as the slot's pending preview.
+    The live columns (what the partner API serves) are untouched; admin's
+    approve copies these over. A newer draw replaces a pending preview."""
+    featured = [{k: i[k] for k in ("product_id", "bigcommerce_product_id", "name", "kind")}
+                for i in slot["items"] + list(slot.get("shelf") or [])]
+    with conn.cursor() as cur:
+        cur.execute("""
+            insert into brand_art_slots (task_id, slot_key, kind, line_id, hero_type, preview_image_key,
+                                         preview_image_key_16x9, preview_featured, preview_alt, preview_method,
+                                         preview_input_hash, preview_trigger, preview_generated_at, error)
+            values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now(), null)
+            on conflict (task_id, slot_key) do update set
+                preview_image_key = excluded.preview_image_key,
+                preview_image_key_16x9 = excluded.preview_image_key_16x9,
+                preview_featured = excluded.preview_featured, preview_alt = excluded.preview_alt,
+                preview_method = excluded.preview_method, preview_input_hash = excluded.preview_input_hash,
+                preview_trigger = excluded.preview_trigger, preview_generated_at = now(), error = null
+        """, (task_id, slot["slot_key"], slot["kind"], slot["line_id"], slot["hero_type"], keys[0],
+              keys[1] if len(slot["sizes"]) > 1 else None, json.dumps(featured), slot["alt"], method,
+              slot["input_hash"], trigger))
+    conn.commit()
 
 
 def save_slot(conn, task_id: str, slot: dict, keys: tuple, method: str, error: str = None) -> None:
@@ -1064,10 +1134,12 @@ def run_task(conn, task_id: str, deps: dict, slot_keys: list | None = None, trig
         detail["assigned"] = assigned
         slug = task["params"].get("slug") or re.sub(r"[^a-z0-9]+", "-", task["brand_name"].lower()).strip("-")
         palette = task["params"]["palette"]
+        now = deps.get("now") or datetime.datetime.now(datetime.timezone.utc)
+        stamp = now.strftime("%Y%m%d%H%M%S")
         for slot in slots:
             if slot_keys and slot["slot_key"] not in slot_keys:
                 continue
-            keys = slot_keys_for(slug, slot["slot_key"])
+            keys = preview_keys_for(slug, slot["slot_key"], stamp)
             try:
                 images, method = render_slot(slot, palette, deps)
                 # Runbook 6gf: never replace a Gemini hero with the plain
@@ -1096,11 +1168,17 @@ def run_task(conn, task_id: str, deps: dict, slot_keys: list | None = None, trig
                     detail["slots"][slot["slot_key"]] = {"ok": False, "kept_previous": True,
                                                          "error": "kept the previous Gemini image"}
                     continue
+                # Runbook 6gq (Al: "yes do all four for the brand art"):
+                # every redraw -- the daily dispatch's and "Rerun now" alike
+                # -- is a preview. Nothing reaches the live keys, and so
+                # Bowler Depot's brand stores, until Al approves it in
+                # admin. The weekly sweep had replaced art he'd approved.
+                slot_trigger = (triggers_by_slot or {}).get(slot["slot_key"], trigger)
                 for (size, im), key in zip(images, keys):
                     deps["put_object"](key, compose.encode_webp(im), "image/webp", CACHE_CONTROL)
-                save_slot(conn, task_id, slot, keys, method)
-                detail["slots"][slot["slot_key"]] = {"ok": True, "method": method,
-                                                     "trigger": (triggers_by_slot or {}).get(slot["slot_key"], trigger),
+                save_preview(conn, task_id, slot, keys, method, slot_trigger)
+                detail["slots"][slot["slot_key"]] = {"ok": True, "method": method, "preview": True,
+                                                     "trigger": slot_trigger,
                                                      "featured": [i["name"] for i in slot["items"]]}
             except Exception as e:
                 logger.exception("brand-art slot %s failed", slot["slot_key"])
@@ -1108,17 +1186,9 @@ def run_task(conn, task_id: str, deps: dict, slot_keys: list | None = None, trig
                 detail["slots"][slot["slot_key"]] = {"ok": False, "error": str(e)[:200]}
         ok = [s for s in detail["slots"].values() if s["ok"]]
         status = "succeeded" if len(ok) == len(detail["slots"]) else ("partial" if ok else "failed")
-        # Runbook 6ge: clear the image CDN's copies of this brand's art.
-        # Al: "the images in the admin are not all correct ... it is
-        # correct when you click on it but the image on the main page is
-        # wrong" -- admin shows resized copies (?w=480), which the CDN
-        # keeps for up to an hour after a redraw, as it does the full-size
-        # file the partner's slides load.
-        if ok and deps.get("invalidate"):
-            try:
-                deps["invalidate"](f"/{ART_PREFIX}/{slug}/*")
-            except Exception:
-                logger.exception("couldn't clear the CDN cache for brand-art/%s", slug)
+        # No CDN clear here any more (runbook 6ge did it after every
+        # redraw): a run only writes previews, each at a new name. The
+        # live URLs change only on approve, and admin clears them then.
     except Exception as e:
         logger.exception("brand-art task %s failed", task_id)
         detail["error"] = str(e)[:500]

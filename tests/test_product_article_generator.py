@@ -4391,3 +4391,30 @@ def test_handler_routes_image_sweep_events():
         guard.restore()
     assert json.loads(result["body"]) == {"checked": 0, "results": []}
     assert seen["context"] == "ctx" and "image_bucket" in seen and "gemini_model_id" in seen
+
+
+def test_ball_color_check_reads_the_verdict_and_never_blocks_when_unavailable():
+    # Runbook 6gq: Hammer Blacklist's engraving came back as copper
+    # outlines and passed the logo check; this check asks only about color.
+    import io as _io
+    from PIL import Image as _Image
+    buf = _io.BytesIO()
+    _Image.new("RGB", (64, 64), (40, 20, 60)).save(buf, "PNG")
+    png = buf.getvalue()
+    sent = []
+
+    class Client:
+        def __init__(self, text): self.text = text
+        def invoke_model(self, **kw):
+            sent.append(json.loads(kw["body"]))
+            return {"body": _io.BytesIO(json.dumps({"content": [{"text": self.text}]}).encode())}
+
+    ok, note = app.check_ball_colors(png, png, Client('{"colors_match": false, "note": "logo engraving now copper outline"}'))
+    assert not ok and "copper" in note
+    prompt = sent[-1]["messages"][0]["content"][-1]["text"]
+    assert "ignore colored light falling on the ball's outermost edge" in prompt and "colored outline" in prompt
+    assert app.check_ball_colors(png, png, Client('ok {"colors_match": true, "note": "same"}'))[0]
+
+    class Broken:
+        def invoke_model(self, **kw): raise RuntimeError("throttled")
+    assert app.check_ball_colors(png, png, Broken()) == (True, "check unavailable")

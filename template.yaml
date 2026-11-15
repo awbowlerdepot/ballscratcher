@@ -1815,6 +1815,9 @@ Resources:
           # pasted video's title/channel/duration via YouTube videos.list
           # (1 quota unit each) -- same key VideoDiscoveryFunction uses.
           YOUTUBE_API_KEY_SECRET_ARN: !Ref YouTubeApiKeySecretArn
+          # Runbook 6gq: approving a brand-art preview clears the CDN's
+          # copies of the brand's live images.
+          IMAGE_CDN_DISTRIBUTION_ID: !Ref ImageResizerDistribution
       Policies:
         - Statement:
             - Effect: Allow
@@ -2014,6 +2017,24 @@ Resources:
               Action:
                 - s3:DeleteObject
               Resource: !Sub arn:aws:s3:::${ImageBucket}/article-images/*
+        # Runbook 6gq: brand-art redraws are previews (brand-art/<brand>/
+        # preview/) until Al approves one in admin. Approve copies it to the
+        # live key (read the preview, write brand-art/*), deletes the
+        # preview, and clears the image CDN; reject deletes it.
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+                - s3:DeleteObject
+              Resource: !Sub arn:aws:s3:::${ImageBucket}/brand-art/*/preview/*
+            - Effect: Allow
+              Action:
+                - s3:PutObject
+              Resource: !Sub arn:aws:s3:::${ImageBucket}/brand-art/*
+            - Effect: Allow
+              Action:
+                - cloudfront:CreateInvalidation
+              Resource: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${ImageResizerDistribution}
       # Four explicit per-method routes instead of a single `Method: ANY`
       # -- found via a real live test (curl OPTIONS /health with no
       # Authorization header returned a bare 401 "Unauthorized" from API
@@ -3308,13 +3329,16 @@ Resources:
         # release, a line change, a new photo, a companion selling out),
         # and every slot once a week. 12:30 UTC: after the 00:25 store
         # reconciliation and the nightly scrapes, before US store hours.
+        # Runbook 6gq: every redraw is now a preview Al approves in admin,
+        # and the weekly redraw is off (migration 064 took 'weekly_sweep'
+        # out of every task's triggers).
         BrandArtSchedule:
           Type: Schedule
           Properties:
             Schedule: cron(30 12 * * ? *)
             Input: '{"brand_art": "dispatch"}'
             Name: bowling-scraper-brand-art-dispatch
-            Description: Files new releases into brand lineups and redraws brand-art slots whose inputs changed (weekly full redraw).
+            Description: Files new releases into brand lineups and redraws brand-art slots whose inputs changed, as previews for approval in admin.
             Enabled: true
       # Also accepts direct/manual invocation with {"product_id": "..."}
       # for an admin-triggered on-demand (re)generate -- see

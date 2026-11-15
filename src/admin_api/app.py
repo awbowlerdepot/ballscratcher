@@ -1131,6 +1131,17 @@ def rerun_brand_store(task_id: str, body: Optional[BrandStoreRerunRequest] = Non
     return _announcement_call(lambda conn: service.queue_brand_art_rerun(conn, task_id, body.slots if body else None))
 
 
+# Runbook 6gq: every redraw is a preview until Al approves it.
+@app.post("/brand-stores/{task_id}/slots/{slot_key}/approve")
+def approve_brand_art_preview(task_id: str, slot_key: str):
+    return _announcement_call(lambda conn: service.approve_brand_art_preview(conn, task_id, slot_key))
+
+
+@app.post("/brand-stores/{task_id}/slots/{slot_key}/reject")
+def reject_brand_art_preview(task_id: str, slot_key: str):
+    return _announcement_call(lambda conn: service.reject_brand_art_preview(conn, task_id, slot_key))
+
+
 @app.post("/brand-lines/{line_id}/balls")
 def add_ball_to_brand_line(line_id: str, body: BrandLineBallRequest):
     return _announcement_call(lambda conn: service.add_ball_to_line(conn, line_id, body.product_id))

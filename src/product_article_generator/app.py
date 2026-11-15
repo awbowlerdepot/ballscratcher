@@ -3797,6 +3797,51 @@ def check_logo_matches(reference_bytes: bytes, generated_png: bytes, bedrock_cli
         return True, "check unavailable"
 
 
+# Ball COLOR check (runbook 6gq). The Hammer brand-store session found the
+# live Blacklist hero's BLACKLIST and HAMMER engraving turned into copper
+# outlines (Hammer's accent) and the 16:9's purple pearl much brighter;
+# Brunswick's shop scene had Fury's white logo turned red. All of them had
+# passed check_logo_matches, whose one line about color ("same colors")
+# sits among shape and layout questions -- a copper outline is still the
+# same words in the same layout. Al's rule: "the ball keeps the photo's
+# colors; the palette goes only on the background, rim light and glow."
+# This asks only about color, tells the checker which light to ignore, and
+# names the failures seen. Like the other checks, an unavailable checker is
+# a pass (logged) -- every draw is a preview Al approves now (6gq).
+BALL_COLOR_CHECK_PROMPT = (
+    "Image 1 is the OFFICIAL product photo of a bowling ball. Image 2 is a generated marketing image that must show "
+    "this exact same ball, lit in a studio whose backdrop, rim light and glow use a brand color. Judge ONLY the "
+    "ball's own colors; ignore colored light falling on the ball's outermost edge and anything off the ball. "
+    "(1) Every printed or engraved logo, word and graphic on the ball: is each the SAME color as in image 1? A white, "
+    "silver or black logo that became gold, copper, red, purple or any other color, or solid lettering that became "
+    "a colored outline, is a NO. (2) The cover: the same hues and the same pearl or solid look, not clearly brighter, "
+    "more saturated or shifted toward another color? Respond with ONLY this JSON: "
+    '{"colors_match": true|false, "note": "<15 words max>"}'
+)
+
+
+def check_ball_colors(reference_bytes: bytes, generated_png: bytes, bedrock_client) -> tuple:
+    """-> (colors_match, note). Runbook 6gq; see BALL_COLOR_CHECK_PROMPT."""
+    try:
+        body = json.dumps({"anthropic_version": "bedrock-2023-05-31", "max_tokens": 300, "messages": [{
+            "role": "user", "content": [
+                {"type": "text", "text": "Image 1:"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                             "data": _jpeg_b64(reference_bytes)}},
+                {"type": "text", "text": "Image 2:"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                             "data": _jpeg_b64(generated_png)}},
+                {"type": "text", "text": BALL_COLOR_CHECK_PROMPT}]}]})
+        resp = bedrock_client.invoke_model(modelId=LOGO_CHECK_MODEL_ID, contentType="application/json",
+                                           accept="application/json", body=body)
+        text = json.loads(resp["body"].read())["content"][0]["text"]
+        d = json.loads(re.findall(r"\{[^{}]*\}", text)[-1])
+        return bool(d.get("colors_match")), str(d.get("note") or "")[:120]
+    except Exception:  # noqa: BLE001
+        logger.exception("BALL COLOR CHECK FAILED -- treating the image as a match")
+        return True, "check unavailable"
+
+
 # Logo SIZE check (runbook 6dg). Al, on the remade Reckoning feed image:
 # "think it scaled the logo up which is also not ideal" -- the design check
 # above passed it (same words/style/layout/colors), but the wordmark spanned
@@ -4045,6 +4090,9 @@ def run_brand_art_job(conn, event, *, s3_client, bedrock_client, gemini_auth, ge
                                         aspect, session=session, image_size="2K")
             same, note = check_logo_matches(raw, png, bedrock_client)
             if same:
+                # Runbook 6gq: the ball keeps the photo's colors.
+                same, note = check_ball_colors(raw, png, bedrock_client)
+            if same:
                 # PRODUCT_SHOT_BALL_RANGE is the ball's share of the frame
                 # WIDTH for a square shot. A hero is wider than it is tall,
                 # so the same framing is a smaller share of the width (a
@@ -4076,6 +4124,11 @@ def run_brand_art_job(conn, event, *, s3_client, bedrock_client, gemini_auth, ge
             for i, raw in enumerate(raws[:brand_art.SCENE_SHARP_BALLS]):
                 same, note = check_logo_matches(raw, png, bedrock_client)
                 logger.info("brand-art scene (%s) ball %d: logo ok=%s (%s)", aspect, i + 1, same, note)
+                if not same:
+                    return None
+                # Runbook 6gq: Brunswick's scene had Fury's white logo red.
+                same, note = check_ball_colors(raw, png, bedrock_client)
+                logger.info("brand-art scene (%s) ball %d: colors ok=%s (%s)", aspect, i + 1, same, note)
                 if not same:
                     return None
             ok, note = check_scene_background(shelf_raws, png, len(raws), bedrock_client)

@@ -7422,14 +7422,15 @@ def list_brand_stores(conn) -> list:
                    (select count(*) from brand_art_slots s where s.task_id = t.id and s.image_key is not null),
                    (select count(*) from brand_art_slots s where s.task_id = t.id and s.error is not null),
                    (select count(*) from review_queue r where r.field_name = 'brand_line' and r.status = 'pending'
-                      and r.product_id in (select id from products where brand_id = b.id))
+                      and r.product_id in (select id from products where brand_id = b.id)),
+                   (select count(*) from brand_art_slots s where s.task_id = t.id and s.preview_image_key is not null)
             from tasks t join brands b on b.id = t.brand_id
             where t.kind = 'brand_art'
             order by b.name, t.owner
         """)
         return [{"task_id": r[0], "owner": r[1], "brand_id": r[2], "brand": r[3], "enabled": r[4], "status": r[5],
                  "last_run_at": r[6], "last_full_run_at": r[7], "last_run_status": r[8], "images": r[9],
-                 "failed_slots": r[10], "unplaced": r[11]} for r in cur.fetchall()]
+                 "failed_slots": r[10], "unplaced": r[11], "previews": r[12]} for r in cur.fetchall()]
 
 
 def get_brand_store(conn, task_id: str) -> dict:
@@ -7475,12 +7476,16 @@ def get_brand_store(conn, task_id: str) -> dict:
                                       "added_by": added_by, "note": note, "image_url": img})
         cur.execute("""
             select slot_key, kind, hero_type, featured, image_key, image_key_16x9, width, height, alt, method,
-                   generated_at, error
+                   generated_at, error, preview_image_key, preview_image_key_16x9, preview_featured, preview_method,
+                   preview_trigger, preview_generated_at
             from brand_art_slots where task_id::text = %s order by kind desc, slot_key
         """, (task_id,))
         slots = [{"slot_key": s[0], "kind": s[1], "hero_type": s[2], "featured": s[3], "url": _art_url(s[4]),
                   "url_16x9": _art_url(s[5]), "width": s[6], "height": s[7], "alt": s[8], "method": s[9],
-                  "generated_at": s[10], "error": s[11]} for s in cur.fetchall()]
+                  "generated_at": s[10], "error": s[11],
+                  "preview": ({"url": _art_url(s[12]), "url_16x9": _art_url(s[13]), "featured": s[14] or [],
+                               "method": s[15], "trigger": s[16], "generated_at": s[17]} if s[12] else None)}
+                 for s in cur.fetchall()]
         cur.execute("""
             select id::text, trigger, slots, status, detail, started_at, finished_at from task_runs
             where task_id::text = %s order by started_at desc limit 10
@@ -7550,6 +7555,123 @@ def queue_brand_art_rerun(conn, task_id: str, slots: list = None) -> dict:
         conn.commit()
         raise
     return {"queued": True}
+
+
+# --- Brand-art previews (runbook 6gq) ---
+# Al (2026-11-15): "yes do all four for the brand art" -- every redraw is a
+# preview, and nothing reaches the stable URLs Bowler Depot's brand stores
+# load until he approves it here. The weekly sweep had republished every
+# brand's heroes on 2026-11-10 with nobody looking (Hammer Blacklist's
+# logo recolored, Motiv art he'd approved replaced). Approve copies the
+# preview to the live key -- the same key brand_art.slot_keys_for has
+# always written -- moves the preview's featured list, alt, method and
+# input hash into the live columns the partner API reads, and clears the
+# image CDN's copies (6ge). Reject drops the preview; the slot is drawn
+# again only when its inputs next change or on "Rerun now".
+
+BRAND_ART_PREFIX = "brand-art"
+BRAND_ART_CACHE_CONTROL = "public, max-age=3600"   # as brand_art.CACHE_CONTROL
+BRAND_ART_SIZES = {"hero": (1600, 1200), "line": (1200, 900)}   # brand_art.HERO_SIZE / LINE_SIZE
+
+
+def _brand_art_slug(params: dict, brand_name: str) -> str:
+    # Same rule as brand_art.run_task.
+    return (params or {}).get("slug") or re.sub(r"[^a-z0-9]+", "-", brand_name.lower()).strip("-")
+
+
+def _load_preview(cur, task_id: str, slot_key: str):
+    cur.execute("""
+        select s.kind, s.preview_image_key, s.preview_image_key_16x9, t.params, b.name
+        from brand_art_slots s join tasks t on t.id = s.task_id join brands b on b.id = t.brand_id
+        where s.task_id::text = %s and s.slot_key = %s
+        for update of s
+    """, (task_id, slot_key))
+    r = cur.fetchone()
+    if not r:
+        raise LookupError("No brand-art slot with that key")
+    if not r[1]:
+        raise ValueError("No preview is waiting for this slot")
+    return r
+
+
+def _delete_art_objects(s3, keys) -> None:
+    for key in keys:
+        if key:
+            try:
+                s3.delete_object(Bucket=os.environ["IMAGE_BUCKET"], Key=key)
+            except Exception:
+                logger.exception("couldn't delete brand-art preview %s", key)
+
+
+def approve_brand_art_preview(conn, task_id: str, slot_key: str, s3=None, cloudfront=None) -> dict:
+    """POST /brand-stores/{task_id}/slots/{slot_key}/approve: publish the
+    slot's preview (both sizes of a hero together -- they're one slide)."""
+    import boto3
+
+    s3 = s3 or boto3.client("s3")
+    bucket = os.environ["IMAGE_BUCKET"]
+    with conn.cursor() as cur:
+        kind, p_key, p_key_16x9, params, brand_name = _load_preview(cur, task_id, slot_key)
+        slug = _brand_art_slug(params, brand_name)
+        live = (f"{BRAND_ART_PREFIX}/{slug}/{slot_key}.webp",
+                f"{BRAND_ART_PREFIX}/{slug}/{slot_key}-16x9.webp" if p_key_16x9 else None)
+        w, h = BRAND_ART_SIZES[kind]
+        cur.execute("""
+            update brand_art_slots set
+                featured = coalesce(preview_featured, featured), image_key = %s, image_key_16x9 = %s,
+                width = coalesce(width, %s), height = coalesce(height, %s), alt = coalesce(preview_alt, alt),
+                method = preview_method, input_hash = preview_input_hash, generated_at = preview_generated_at,
+                error = null, preview_image_key = null, preview_image_key_16x9 = null, preview_featured = null,
+                preview_alt = null, preview_method = null, preview_input_hash = null, preview_trigger = null,
+                preview_generated_at = null
+            where task_id::text = %s and slot_key = %s
+        """, (live[0], live[1], w, h, task_id, slot_key))
+        # Copied before the commit: if a copy fails, the rollback leaves the
+        # slot exactly as it was, preview still waiting.
+        try:
+            for src, dst in ((p_key, live[0]), (p_key_16x9, live[1])):
+                if src:
+                    s3.copy_object(Bucket=bucket, Key=dst, CopySource={"Bucket": bucket, "Key": src},
+                                   MetadataDirective="REPLACE", ContentType="image/webp",
+                                   CacheControl=BRAND_ART_CACHE_CONTROL)
+        except Exception:
+            conn.rollback()
+            raise
+    conn.commit()
+    distribution_id = os.environ.get("IMAGE_CDN_DISTRIBUTION_ID")
+    if distribution_id:
+        try:
+            import time
+
+            (cloudfront or boto3.client("cloudfront")).create_invalidation(
+                DistributionId=distribution_id,
+                InvalidationBatch={"Paths": {"Quantity": 1, "Items": [f"/{BRAND_ART_PREFIX}/{slug}/*"]},
+                                   "CallerReference": f"brand-art-approve-{slug}-{slot_key}-{time.time()}"})
+        except Exception:
+            logger.exception("couldn't clear the CDN cache for brand-art/%s", slug)
+    _delete_art_objects(s3, (p_key, p_key_16x9))
+    return get_brand_store(conn, task_id)
+
+
+def reject_brand_art_preview(conn, task_id: str, slot_key: str, s3=None) -> dict:
+    """POST /brand-stores/{task_id}/slots/{slot_key}/reject: drop the
+    preview; the live image stays. preview_input_hash is kept on purpose:
+    brand_art._trigger_for treats those inputs as already drawn, so the
+    daily dispatch doesn't draw the rejected inputs again next morning.
+    A later change to the inputs, or "Rerun now", draws a new preview."""
+    with conn.cursor() as cur:
+        _kind, p_key, p_key_16x9, _params, _brand = _load_preview(cur, task_id, slot_key)
+        cur.execute("""
+            update brand_art_slots set preview_image_key = null, preview_image_key_16x9 = null,
+                preview_featured = null, preview_alt = null, preview_method = null,
+                preview_trigger = null, preview_generated_at = null
+            where task_id::text = %s and slot_key = %s
+        """, (task_id, slot_key))
+    conn.commit()
+    import boto3
+
+    _delete_art_objects(s3 or boto3.client("s3"), (p_key, p_key_16x9))
+    return get_brand_store(conn, task_id)
 
 
 def add_ball_to_line(conn, line_id: str, product_id: str) -> dict:
