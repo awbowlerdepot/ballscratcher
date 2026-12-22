@@ -350,6 +350,104 @@ def test_classify_product_status_no_breadcrumb_returns_none():
     assert app.classify_product_status("<html><body>no breadcrumbs</body></html>") is None
 
 
+# --- Runbook 6gr: new-release pages with no breadcrumb category ---
+#
+# Real shape from storm-eos-bowling-ball (curl, 2026-12-22): the breadcrumb
+# goes straight from Equipment to the product, with no "Bowling Balls"
+# level. Roto Grip Gremlin STP is the same. The spec lines are EOS's real
+# values.
+_SHALLOW_BREADCRUMB = """
+<ul  itemscope itemtype="https://schema.org/BreadcrumbList" id="breadcrumbs">
+  <li itemprop="itemListElement" itemscope itemtype="https://schema.org/ListItem" class="home">
+    <a href="https://www.stormbowling.com/" itemprop="item"><span itemprop="name">Home</span></a>
+    <meta itemprop="position" content="1" /></li>
+  <li itemprop="itemListElement" itemscope itemtype="https://schema.org/ListItem">
+    <a href="https://www.stormbowling.com/products/" itemprop="item"><span itemprop="name">Products</span></a>
+    <meta itemprop="position" content="2" /></li>
+  <li itemprop="itemListElement" itemscope itemtype="https://schema.org/ListItem">
+    <a href="https://www.stormbowling.com/products/equipment/" itemprop="item"><span itemprop="name">Equipment</span></a>
+    <meta itemprop="position" content="3" /></li>
+  <li itemprop="itemListElement" itemscope itemtype="https://schema.org/ListItem" class="last-child">
+    <span itemprop="name">{name}</span>
+    <meta itemprop="position" content="4" /></li>
+</ul>
+"""
+
+EOS_HTML = """
+<html><head>
+<title>Storm Eos Bowling Ball | Storm Bowling</title>
+<meta property="product:retailer_item_id" content="BBMVEO" />
+</head><body>
+""" + _SHALLOW_BREADCRUMB.format(name="Eos") + """
+<h1>EOS</h1>
+<p>SKU: BBMVEO</p>
+<strong>Brand:</strong> Storm
+<strong>Line:</strong> Premier
+<strong>Core:</strong> S_AI
+<strong>Weight Block:</strong> S_Axis_Gradient_AI
+<strong>Finish:</strong> S_2000 Grit
+<strong>Durometer:</strong> S_73-75
+<strong>Symmetry:</strong> S_Asymmetrical
+<strong>Differential:</strong> 0.047
+<strong>Flare Potential:</strong> S_High
+<strong>Radius of Gyration:</strong> 2.47
+<strong>Weight:</strong> 16
+<strong>Coverstock:</strong> S_N2X_Solid
+<strong>Color:</strong> 3-tone Purple
+<strong>Release Date:</strong> 01/15/27
+<strong>Fragrance:</strong> Kiwi Tart
+<strong>Avail. for Sales Orders:</strong> Yes
+<strong>PSA:</strong> 0.021
+</body></html>
+"""
+
+# A merchandise page with the same shallow breadcrumb: bags and towels
+# checked live 2026-12-22 carry only this one spec line.
+SHALLOW_MERCH_HTML = (
+    "<html><body>" + _SHALLOW_BREADCRUMB.format(name="MYSTERY TOTE")
+    + "<h1>MYSTERY TOTE</h1>\n<strong>Avail. for Sales Orders:</strong> Yes\n</body></html>"
+)
+
+
+def test_classify_product_status_shallow_breadcrumb_ball_specs_is_current():
+    """Storm EOS / Roto Grip Gremlin STP were skipped as non-balls on every
+    scrape because trail[-2] is "Equipment"."""
+    assert app.parse_breadcrumb_trail(EOS_HTML)[-2] == "Equipment"
+    assert app.classify_product_status(EOS_HTML) is None  # breadcrumb alone can't tell
+    assert app.classify_product_status(EOS_HTML, app.parse_spec_fields(EOS_HTML)) == "current"
+
+
+def test_parse_product_page_shallow_breadcrumb_ball_is_scraped():
+    parsed = app.parse_product_page(EOS_HTML, "https://www.stormbowling.com/storm-eos-bowling-ball")
+    assert parsed["status"] == "current"
+    assert parsed["name"] == "EOS"
+    assert parsed["html_rg"] == 2.47
+    assert parsed["html_differential"] == 0.047
+
+
+def test_classify_product_status_shallow_breadcrumb_merch_still_skipped():
+    spec = app.parse_spec_fields(SHALLOW_MERCH_HTML)
+    assert app.classify_product_status(SHALLOW_MERCH_HTML, spec) is None
+    assert app.parse_product_page(SHALLOW_MERCH_HTML, "https://www.stormbowling.com/x")["status"] is None
+
+
+def test_classify_product_status_breadcrumb_answer_wins_over_spec():
+    """An archive breadcrumb stays retired even if a spec table says ball."""
+    spec = app.parse_spec_fields(EOS_HTML)
+    assert app.classify_product_status(ARCHIVED_BREADCRUMB_HTML, spec) == "retired"
+    assert app.classify_product_status(NON_BALL_BREADCRUMB_HTML, {"avail. for sales orders": "Yes"}) is None
+
+
+def test_spec_looks_like_ball_needs_numeric_rg_and_cover_or_block():
+    assert app._spec_looks_like_ball({"radius of gyration": "2.5", "coverstock": "VR2 Pearl"})
+    assert app._spec_looks_like_ball({"radius of gyration": "2.5", "weight block": "Rondure MaxD"})
+    assert not app._spec_looks_like_ball({"radius of gyration": "2.5"})
+    assert not app._spec_looks_like_ball({"radius of gyration": "", "coverstock": "VR2 Pearl"})
+    assert not app._spec_looks_like_ball({"radius of gyration": "Low", "coverstock": "VR2 Pearl"})
+    assert not app._spec_looks_like_ball({})
+    assert not app._spec_looks_like_ball(None)
+
+
 # --- parse_product_page on a real archived-product page (no Brand/Weight/RG/PSA fields, no PDF) ---
 
 def test_parse_product_page_archived_status_is_retired():

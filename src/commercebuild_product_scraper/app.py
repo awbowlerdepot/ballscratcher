@@ -459,7 +459,22 @@ def parse_breadcrumb_trail(html: str) -> list:
     return [item.strip() for item in _BREADCRUMB_ITEM_RE.findall(m.group(1))]
 
 
-def classify_product_status(html: str):
+def _spec_looks_like_ball(spec) -> bool:
+    """Runbook 6gr. True if the page's own spec table describes a bowling
+    ball: a plain-number Radius of Gyration plus a Coverstock or Weight
+    Block. Bags, towels and apparel carry only "Avail. for sales orders"
+    (checked live 2026-12-22 on roto-grip-2-ball-bag-achromatic and
+    roto-grip-mega-microfiber-seesaw-towel), and nothing but a ball has an
+    RG, so this can't promote merchandise to a ball."""
+    if not spec:
+        return False
+    rg = spec.get("radius of gyration")
+    if not (rg and _to_float_strict(rg)):
+        return False
+    return bool(spec.get("coverstock") or spec.get("weight block"))
+
+
+def classify_product_status(html: str, spec=None):
     """Returns "current", "retired" (this project's product_status enum
     value -- see db/migrations/001_init_schema.sql; the site's own UI
     calls these "archived" but the DB doesn't have that value), or None
@@ -477,15 +492,36 @@ def classify_product_status(html: str):
         apparel:       .../Merchandise/Apparel/<NAME>
     Only the first two return a real status; everything else returns None
     so _process_one() can skip it gracefully, same pattern as
-    woocommerce_product_scraper.py's external_product sentinel."""
+    woocommerce_product_scraper.py's external_product sentinel.
+
+    Runbook 6gr: a breadcrumb with no ball category, plus a spec table
+    that says "ball". Al: "look into the two new balls, one from storm and
+    one from roto grip that aren't being found." Those were Storm EOS and
+    Roto Grip Gremlin STP (release date 01/15/27), discovered 2026-12-19 on
+    the current listing. Their pages ship a shorter breadcrumb with no
+    category level:
+        new ball:      Home/Products/Equipment/<NAME>
+    so trail[-2] is "Equipment" and both were skipped as merchandise, on
+    the daily run and again on Sunday's full re-scrape. Every field
+    below the breadcrumb (name, core, cover, RG, diff, Tech Data PDF)
+    parses normally. So when the breadcrumb gives no ball answer, `spec`
+    (parse_spec_fields' output) decides. A ball spec table means
+    "current": the archive pages all still carry "Bowling Balls Archive",
+    and their spec table has no RG anyway (see the archived fixture in
+    the tests). The breadcrumb answer still wins whenever it has one."""
     trail = parse_breadcrumb_trail(html)
-    if len(trail) < 2:
-        return None
-    category = trail[-2]
+    category = trail[-2] if len(trail) >= 2 else None
     if category == "Bowling Balls":
         return "current"
     if category == "Bowling Balls Archive":
         return "retired"
+    if _spec_looks_like_ball(spec):
+        logger.info(
+            "Breadcrumb %r has no ball category, but the spec table has RG and "
+            "a coverstock/weight block -- treating as a current ball (runbook 6gr)",
+            trail,
+        )
+        return "current"
     return None
 
 
@@ -495,7 +531,7 @@ def parse_product_page(html: str, url: str) -> dict:
 
     return {
         "url": url,
-        "status": classify_product_status(html),
+        "status": classify_product_status(html, spec),
         "name": parse_product_name(html),
         "sku_code": parse_sku_code(html),
         "brand_name": spec.get("brand"),

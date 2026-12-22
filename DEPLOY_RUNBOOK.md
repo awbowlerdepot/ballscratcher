@@ -24432,6 +24432,103 @@ aws lambda invoke --region us-west-1 --function-name bowling-scraper-product-art
 now makes a preview, not a live image. Check the "To review" column after
 the daily 12:30 UTC dispatch.
 
+### 6gr. Storm EOS and Roto Grip Gremlin STP skipped as merchandise: new pages have no "Bowling Balls" breadcrumb (2026-12-22, not deployed)
+
+Al: "look into the two new balls, one from storm and one from roto grip
+that aren't being found."
+
+**Which balls.** Four stormbowling.com balls are in `discovered_urls`
+with no `products` row. Of those, Storm **EOS** and Roto Grip **Gremlin
+STP** (release date 01/15/27) are the two new ones: both are on the
+current category listing, first seen 2026-12-19 01:12 UTC. The other two
+are the 6gp balls, Clear Storm Pink PWBA and Optimum Idol Pearl. Nothing
+else listed as current is missing.
+
+**Cause.** Discovery found both and queued them on 12-19, and Sunday's
+full re-scrape (12-20) queued them again. The scraper fetched them each
+time and logged `Skipping … breadcrumb category isn't Bowling
+Balls/Bowling Balls Archive`. The new pages ship a shorter breadcrumb:
+
+```
+Pitch Black 78 (Nov):  Home / Products / Equipment / Bowling Balls / Pitch Black 78
+EOS, Gremlin STP:      Home / Products / Equipment / Eos
+```
+
+`classify_product_status` reads `trail[-2]`, gets "Equipment", and
+returns None, so they're skipped as bags or apparel. It isn't an error,
+so they never reach the DLQ. Every other field (name, core, cover, RG,
+diff, Tech Data PDF link) parses normally, and both PDFs answer 200.
+
+**Change (`commercebuild_product_scraper`).**
+- `classify_product_status(html, spec=None)` takes the parsed spec table
+  as an optional second argument.
+- When the breadcrumb has no ball category, a spec table that describes a
+  ball (`_spec_looks_like_ball`) makes the page "current". A ball here
+  means a plain-number Radius of Gyration plus a Coverstock or a Weight
+  Block.
+- The breadcrumb still wins whenever it names Bowling Balls or Bowling
+  Balls Archive.
+- Bags and towels, checked live today, carry only "Avail. for Sales
+  Orders", and archived pages have no RG, so neither can trip the
+  fallback.
+- An info line logs each time the fallback fires.
+
+**Facts settled along the way:**
+- **`discovered_urls.scrape_status` means nothing for this platform.**
+  Nothing in `commercebuild_*` writes it, so all 417 Storm / Roto Grip /
+  900 Global rows read 'pending', and `last_scraped_at` stays null, even
+  for balls that are in `products`. Use the `products` row and the scraper
+  log instead.
+- **Retries.** The daily run queues only new URLs, plus URLs whose
+  listing hint flips (6fc). Sunday's `{"full_refresh": true}` re-queues
+  every URL. So all four balls were retried on 12-20 and failed the same
+  way: EOS and Gremlin STP were skipped, Clear Pink hit
+  `NumericValueOutOfRange`, and Idol Pearl's PDF answered 403. The 6gp
+  fixes have never been deployed (stack last updated 2026-11-05).
+- **Optimum Idol Pearl's 'retired'** is right. The page's own breadcrumb is
+  `Featured / Bowling Balls Archive`, and it's off the current listing.
+  Retired doesn't stop a scrape. The scraper writes it with status
+  retired, and only the PDF 403 failed it.
+
+**Tests.** 5 new tests in `tests/test_commercebuild_product_scraper.py`
+(97 pass):
+- EOS's real breadcrumb and spec values classify as current.
+- `parse_product_page` reads EOS's name, RG and diff.
+- A shallow-breadcrumb merchandise page is still skipped.
+- The breadcrumb answer beats the spec table.
+- `_spec_looks_like_ball`'s edge cases.
+
+**Deploy.** This ships 6gp and 6gq too. Run it from main after this branch
+is merged.
+
+```bash
+sam build && sam deploy
+```
+
+Then scrape all four balls. Each invoke is one page; leave about 10s
+between them (stormbowling.com Crawl-delay):
+
+```bash
+aws lambda invoke --region us-west-1 --function-name bowling-scraper-commercebuild-product-scraper --cli-binary-format raw-in-base64-out --payload '{"url":"https://www.stormbowling.com/storm-eos-bowling-ball","brand_id":"aadc2a74-fbef-47a6-8417-c40f3644a28a"}' /dev/stdout
+aws lambda invoke --region us-west-1 --function-name bowling-scraper-commercebuild-product-scraper --cli-binary-format raw-in-base64-out --payload '{"url":"https://www.stormbowling.com/roto-grip-gremlin-stp-bowling-ball","brand_id":"3ed62731-166b-42a9-9088-91e48c926452"}' /dev/stdout
+aws lambda invoke --region us-west-1 --function-name bowling-scraper-commercebuild-product-scraper --cli-binary-format raw-in-base64-out --payload '{"url":"https://www.stormbowling.com/storm-clear-pink-pwba-bowling-ball","brand_id":"aadc2a74-fbef-47a6-8417-c40f3644a28a"}' /dev/stdout
+aws lambda invoke --region us-west-1 --function-name bowling-scraper-commercebuild-product-scraper --cli-binary-format raw-in-base64-out --payload '{"url":"https://www.stormbowling.com/roto-grip-optimum-idol-pearl-bowling-ball","brand_id":"3ed62731-166b-42a9-9088-91e48c926452"}' /dev/stdout
+```
+
+**Verify:**
+- Each invoke returns a `product_id`, with no `"skipped"` and no
+  `errorMessage`.
+- The log shows the 6gr "treating as a current ball" line for EOS and
+  Gremlin STP, and the 6gp "couldn't be loaded or parsed" warning for Idol
+  Pearl.
+- This query returns 0 rows:
+
+  ```sql
+  select d.url from discovered_urls d left join products p on p.url = d.url
+  where d.status_path = 'current' and p.id is null
+    and d.brand_id in ('aadc2a74-fbef-47a6-8417-c40f3644a28a','3ed62731-166b-42a9-9088-91e48c926452','33cf9798-1b16-4262-9e74-0f6043008a98');
+  ```
+
 ## 7. Ongoing operations
 
 - **Check the DLQs periodically** (`bowling-scraper-product-scrape-dlq`,
