@@ -24235,7 +24235,7 @@ in the review queue. Al chose to publish these after that was raised.
 - Sunday re-scrapes keep these values: the pages' typos are out of range,
   so 063 keeps what's stored.
 
-### 6gp. Clear Storm Pink PWBA: a prose column read as RG (2026-11-13, not deployed)
+### 6gp. Clear Storm Pink PWBA: a prose column read as RG (2026-11-13, deployed 2026-12-22)
 
 Al: "https://www.stormbowling.com/storm-clear-pink-pwba-bowling-ball this
 wasn't found by the discover new balls scan".
@@ -24302,7 +24302,7 @@ aws lambda invoke --region us-west-1 --function-name bowling-scraper-commercebui
 - Optimum Idol Pearl's invoke returns a `product_id`.
 - The log shows the "couldn't be loaded or parsed" warning, not an error.
 
-### 6gq. Brand art: every redraw is a preview Al approves; weekly redraw off; ball colors kept (2026-11-15, 064 applied, code not deployed)
+### 6gq. Brand art: every redraw is a preview Al approves; weekly redraw off; ball colors kept (2026-11-15, 064 applied, code deployed 2026-12-22, previews not drawn yet)
 
 The Hammer brand-store session asked for Hammer hero-1 (Blacklist) to be
 redrawn because the ball was recolored: the BLACKLIST and HAMMER engraving
@@ -24432,7 +24432,7 @@ aws lambda invoke --region us-west-1 --function-name bowling-scraper-product-art
 now makes a preview, not a live image. Check the "To review" column after
 the daily 12:30 UTC dispatch.
 
-### 6gr. Storm EOS and Roto Grip Gremlin STP skipped as merchandise: new pages have no "Bowling Balls" breadcrumb (2026-12-22, not deployed)
+### 6gr. Storm EOS and Roto Grip Gremlin STP skipped as merchandise: new pages have no "Bowling Balls" breadcrumb (2026-12-22, deployed)
 
 Al: "look into the two new balls, one from storm and one from roto grip
 that aren't being found."
