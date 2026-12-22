@@ -24544,6 +24544,53 @@ scraper log came from a malformed manual invoke (the URL and brand_id
 were joined into one string). Nothing was written; ignore them. 6gq's
 brand-art preview invoke hasn't been run yet.
 
+### 6gs. Admin kept showing the old brand art after Approve: browser cache on a stable URL (2026-12-22, not deployed)
+
+Al, after approving the Hammer, Brunswick, Roto Grip and Storm previews:
+"i think there is a cloudfront caching issue on the ones that are done
+already".
+
+**CloudFront was clean:**
+- Every Approve's invalidation (`/brand-art/<slug>/*`, distribution
+  `E2FXENFKXYESZD`) shows Completed.
+- `curl -I https://img.bowleriq.io/brand-art/storm/hero-1.webp` returned
+  the new image from the edge.
+
+**Cause.** The browser cache:
+- Live brand art sits at a stable key (`brand-art/storm/hero-1.webp`),
+  which Approve overwrites in place.
+- It's served with `Cache-Control: public, max-age=3600`.
+- Admin's Brand stores page showed the old live image before the
+  Approve. Afterwards it rendered the same URL, so the browser reused its
+  copy for up to an hour.
+- The partner API and the Bowler Depot theme have the same
+  up-to-an-hour lag. bowlerdepot.com/storm/ doesn't load any
+  img.bowleriq.io image directly.
+
+**Change (`admin_api.service`).**
+- `_art_url(key, version)` adds `?v=<generated_at epoch>` to the live
+  `url` and `url_16x9` in `get_brand_store`. Each Approve (and each
+  redraw) changes `generated_at`, so the URL changes with it.
+- Preview keys are already timestamped and get no version.
+- `v` isn't in the CloudFront cache key (`QueryStrings: [w, h, fit, fmt,
+  q]`), so it doesn't split the cache or reach the resizer. Checked live:
+  `?v=…` returns 200 image/webp from cache.
+- The partner API is unchanged. A consumer that appends resizer params
+  (`?w=…`) to `url` would break on a URL that already has `?v=`. So adding
+  it there is a contract question for v1, not a hotfix.
+
+**Tests.** 3 new tests in `tests/test_admin_api_service.py` (475 pass):
+- The version comes from `generated_at`.
+- A redraw changes the URL.
+- No key, or no version, behaves as before.
+
+**Deploy:** `sam build && sam deploy`.
+
+**Verify.** On admin.bowleriq.com → Brand stores → Storm, the hero-1
+image URL ends in `?v=` plus the epoch of its "drawn" time. Approve a
+preview, and the live image changes at once with no hard refresh. To see
+the new images before then, hard-refresh (Cmd-Shift-R).
+
 ## 7. Ongoing operations
 
 - **Check the DLQs periodically** (`bowling-scraper-product-scrape-dlq`,

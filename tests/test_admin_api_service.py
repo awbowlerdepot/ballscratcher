@@ -8833,3 +8833,30 @@ def test_rejecting_a_preview_keeps_its_input_hash_so_it_isnt_redrawn(monkeypatch
     assert "preview_image_key = null" in update_sql and "preview_input_hash" not in update_sql
     assert "image_key = " not in update_sql.replace("preview_image_key", "")
     assert s3.copies == [] and s3.deletes == [_PREVIEW_ROW[1], _PREVIEW_ROW[2]]
+
+
+# --- Runbook 6gs: live brand-art URLs carry ?v=<generated_at> ---
+
+def test_art_url_adds_version_from_generated_at():
+    """The live key is stable and served with max-age=3600, so without a
+    version the browser kept the pre-Approve image for up to an hour."""
+    import datetime
+
+    when = datetime.datetime(2026, 12, 22, 21, 7, 33, tzinfo=datetime.timezone.utc)
+    url = service._art_url("brand-art/storm/hero-1.webp", when)
+    assert url == f"{service.ART_BASE_URL}/brand-art/storm/hero-1.webp?v={int(when.timestamp())}"
+
+
+def test_art_url_version_changes_when_redrawn():
+    import datetime
+
+    a = service._art_url("brand-art/storm/hero-1.webp", datetime.datetime(2026, 11, 19, tzinfo=datetime.timezone.utc))
+    b = service._art_url("brand-art/storm/hero-1.webp", datetime.datetime(2026, 12, 22, tzinfo=datetime.timezone.utc))
+    assert a != b
+
+
+def test_art_url_without_version_or_key():
+    assert service._art_url("brand-art/hammer/preview/hero-1-20261222184741.webp") == \
+        f"{service.ART_BASE_URL}/brand-art/hammer/preview/hero-1-20261222184741.webp"
+    assert service._art_url(None) is None
+    assert service._art_url(None, 123) is None

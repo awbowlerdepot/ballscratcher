@@ -7409,8 +7409,24 @@ ART_BASE_URL = os.environ.get("ART_BASE_URL", "https://img.bowleriq.io")
 _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
-def _art_url(key):
-    return f"{ART_BASE_URL}/{key}" if key else None
+def _art_url(key, version=None):
+    """The CDN URL for a brand-art key. `version` (runbook 6gs) is the
+    image's generated_at: the live keys are STABLE (brand-art/storm/hero-1.webp
+    is replaced in place on Approve), and they're served with max-age=3600.
+    So after an Approve, the browser that just showed the old image kept
+    showing it for up to an hour, even though the CloudFront invalidation had
+    already run. Al: "i think there is a cloudfront caching issue on the ones
+    that are done already". A `?v=<epoch>` that changes with generated_at
+    gives the browser a new URL. CloudFront's cache key only whitelists
+    w/h/fit/fmt/q (template.yaml), so `v` doesn't split its cache or reach
+    the resizer. Preview keys are timestamped already and need no version."""
+    if not key:
+        return None
+    url = f"{ART_BASE_URL}/{key}"
+    if version is not None:
+        ts = version.timestamp() if hasattr(version, "timestamp") else version
+        url += f"?v={int(ts)}"
+    return url
 
 
 def list_brand_stores(conn) -> list:
@@ -7480,8 +7496,8 @@ def get_brand_store(conn, task_id: str) -> dict:
                    preview_trigger, preview_generated_at
             from brand_art_slots where task_id::text = %s order by kind desc, slot_key
         """, (task_id,))
-        slots = [{"slot_key": s[0], "kind": s[1], "hero_type": s[2], "featured": s[3], "url": _art_url(s[4]),
-                  "url_16x9": _art_url(s[5]), "width": s[6], "height": s[7], "alt": s[8], "method": s[9],
+        slots = [{"slot_key": s[0], "kind": s[1], "hero_type": s[2], "featured": s[3], "url": _art_url(s[4], s[10]),
+                  "url_16x9": _art_url(s[5], s[10]), "width": s[6], "height": s[7], "alt": s[8], "method": s[9],
                   "generated_at": s[10], "error": s[11],
                   "preview": ({"url": _art_url(s[12]), "url_16x9": _art_url(s[13]), "featured": s[14] or [],
                                "method": s[15], "trigger": s[16], "generated_at": s[17]} if s[12] else None)}
