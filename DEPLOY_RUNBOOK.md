@@ -24529,6 +24529,21 @@ aws lambda invoke --region us-west-1 --function-name bowling-scraper-commercebui
     and d.brand_id in ('aadc2a74-fbef-47a6-8417-c40f3644a28a','3ed62731-166b-42a9-9088-91e48c926452','33cf9798-1b16-4262-9e74-0f6043008a98');
   ```
 
+**Result (2026-12-22).** The stack was deployed at 18:11 UTC, shipping 6gp, 6gq
+and 6gr. The first `sam build` failed on an expired gcloud sign-in: the
+docker-credential-gcloud helper for `gcr.io` breaks the signage image
+build. `gcloud auth login` fixed it. Then the four invokes ran:
+- EOS: current, 5 SKUs (16 lb 2.47/0.047).
+- Gremlin STP: current, 5 SKUs (16 lb 2.50/0.056).
+- Clear Storm Pink PWBA: current, 5 SKUs, RG 2.62–2.80, diff 0.018.
+- Optimum Idol Pearl: retired, 1 SKU (16 lb 2.47/0.054). Its PDF still
+  answers 403, so it got the HTML fallback.
+
+The check query returns 0 rows. Four 404 errors at 18:13 UTC in the
+scraper log came from a malformed manual invoke (the URL and brand_id
+were joined into one string). Nothing was written; ignore them. 6gq's
+brand-art preview invoke hasn't been run yet.
+
 ## 7. Ongoing operations
 
 - **Check the DLQs periodically** (`bowling-scraper-product-scrape-dlq`,
